@@ -1,0 +1,5 @@
+node_modules/
+dist/
+src/engine.wasm
+.blood/
+.DS_Store
