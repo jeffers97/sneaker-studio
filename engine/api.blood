@@ -1,0 +1,68 @@
+/// Functions the web page calls.
+namespace sneaker
+
+/// Read the settings array sent by the page. Out-of-range values are clamped, not trusted.
+pub fn read_shoe(p: [f32]) -> Shoe {
+    Shoe {
+        length: setting(p, 0, 200.0, 330.0)
+        ball_width: setting(p, 1, 75.0, 130.0)
+        instep: setting(p, 2, 45.0, 90.0)
+        heel_width: setting(p, 3, 48.0, 95.0)
+        wall: setting(p, 4, 1.2, 5.0)
+        toe_box: setting(p, 5, 28.0, 52.0)
+        collar: setting(p, 6, 50.0, 110.0)
+        heel_flare: setting(p, 7, 0.0, 10.0)
+        stack: setting(p, 8, 18.0, 50.0)
+        drop: setting(p, 9, 0.0, 14.0)
+        toe_spring: setting(p, 10, 0.0, 28.0)
+        lug_depth: setting(p, 11, 0.0, 6.0)
+        tread: match setting(p, 12, 0.0, 2.0).round().to_u32() {
+            0 => .Chevron,
+            1 => .Blocks,
+            _ => .Dots,
+        }
+        left: setting(p, 13, 0.0, 1.0) > 0.5
+        gap: setting(p, 14, -1.0, 1.0)
+    }
+}
+
+priv fn setting(p: [f32], i: u64, lo: f64, hi: f64) -> f64 {
+    let x = p[i].to_f64()
+    if x.is_nan() { lo } else { std.f64.clamp(x, lo, hi) }
+}
+
+/// Build one part and pack it as: vertex count, index count, open edges, then 9 floats per vertex
+/// (position, normal, paint) and the triangle indices. Returns the number of 32-bit words needed;
+/// nothing is written if `out` is too small, so the page can ask for the size first.
+@export("sneaker_build")
+pub fn build_part(settings: [f32], part: u32, fine: u32, mut out: [u32]) -> u32 {
+    let kind: Part = match part {
+        0 => .Upper,
+        1 => .Midsole,
+        2 => .Outsole,
+        _ => .Last,
+    }
+    let mesh = read_shoe(settings).build(kind, if fine == 1 { FINE } else { DRAFT })
+    let need = 3 + mesh.points.len() * 9 + mesh.faces.len()
+    if out.len() < need { return need.to_u32() }
+
+    out[0] = mesh.points.len().to_u32()
+    out[1] = mesh.faces.len().to_u32()
+    out[2] = open_edges(mesh.faces).to_u32()
+    let at: u64 = 3
+    let normals = mesh.normals()
+    for i in 0..mesh.points.len() {
+        let p = mesh.points[i]
+        let n = normals[i]
+        let c = mesh.paint[i]
+        for value in [p.x, p.y, p.z, n.x, n.y, n.z, c.overlay, c.accent, c.detail] {
+            out[at] = value.to_f32().to_bits()
+            at += 1
+        }
+    }
+    for face in mesh.faces {
+        out[at] = face
+        at += 1
+    }
+    need.to_u32()
+}
