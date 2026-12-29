@@ -1,17 +1,18 @@
 import "./style.css";
 import { build, toStl, PARTS, type Part, type Settings } from "./engine";
+import { to3mf, bedSize, layFlat } from "./print";
 import { SIZES, type System } from "./sizes";
 import { Viewer, type Colorway } from "./viewer";
 
 type Design = { system: System; size: string; color: string; settings: Settings };
 
 const COLORWAYS: Record<string, Colorway> = {
-  Cherry: { main: "#d01f33", overlay: "#8c0f20", accent: "#f3f1ec", laces: "#faf8f3", lining: "#1a2436", midsole: "#f3f1ec", outsole: "#3a5f9e", last: "#4fb3e8" },
-  Ember: { main: "#d9d4c7", overlay: "#e2502b", accent: "#1f2a37", laces: "#f7f4ec", lining: "#26303c", midsole: "#f6f3ea", outsole: "#c8431f", last: "#4fb3e8" },
-  Tidal: { main: "#2f5d73", overlay: "#173a4c", accent: "#e9b44c", laces: "#f2efe6", lining: "#122c3a", midsole: "#efeee8", outsole: "#e9b44c", last: "#4fb3e8" },
-  Moss: { main: "#6c7a55", overlay: "#38442e", accent: "#d8c39a", laces: "#efe9d9", lining: "#2b3324", midsole: "#efe9da", outsole: "#7a5b3a", last: "#4fb3e8" },
-  Bone: { main: "#ece7db", overlay: "#cfc7b6", accent: "#a89f8d", laces: "#ffffff", lining: "#8a8272", midsole: "#faf8f2", outsole: "#b98d5f", last: "#4fb3e8" },
-  Night: { main: "#2a2c33", overlay: "#15161a", accent: "#8f7cf0", laces: "#54575f", lining: "#0f1013", midsole: "#e8e8ec", outsole: "#1b1c21", last: "#4fb3e8" },
+  Cherry: { main: "#d01f33", overlay: "#8c0f20", accent: "#f3f1ec", laces: "#faf8f3", lining: "#1a2436", midsole: "#f3f1ec", outsole: "#3a5f9e", last: "#4fb3e8", tongue: "#d01f33" },
+  Ember: { main: "#d9d4c7", overlay: "#e2502b", accent: "#1f2a37", laces: "#f7f4ec", lining: "#26303c", midsole: "#f6f3ea", outsole: "#c8431f", last: "#4fb3e8", tongue: "#d9d4c7" },
+  Tidal: { main: "#2f5d73", overlay: "#173a4c", accent: "#e9b44c", laces: "#f2efe6", lining: "#122c3a", midsole: "#efeee8", outsole: "#e9b44c", last: "#4fb3e8", tongue: "#2f5d73" },
+  Moss: { main: "#6c7a55", overlay: "#38442e", accent: "#d8c39a", laces: "#efe9d9", lining: "#2b3324", midsole: "#efe9da", outsole: "#7a5b3a", last: "#4fb3e8", tongue: "#6c7a55" },
+  Bone: { main: "#ece7db", overlay: "#cfc7b6", accent: "#a89f8d", laces: "#ffffff", lining: "#8a8272", midsole: "#faf8f2", outsole: "#b98d5f", last: "#4fb3e8", tongue: "#ece7db" },
+  Night: { main: "#2a2c33", overlay: "#15161a", accent: "#8f7cf0", laces: "#54575f", lining: "#0f1013", midsole: "#e8e8ec", outsole: "#1b1c21", last: "#4fb3e8", tongue: "#2a2c33" },
 };
 
 /** `room` is the smallest value that clears the foot, as a share of instep height. It matches engine/shoe.blood. */
@@ -44,7 +45,7 @@ const starter = (): Design => ({
   size: "9",
   color: "Cherry",
   settings: {
-    length: 270, ball: 100, instep: 66, heel: 69, wall: 2.4, toeBox: 38, collar: 70, flare: 3,
+    length: 270, ball: 100, instep: 66, heel: 69, wall: 1.6, toeBox: 38, collar: 70, flare: 3,
     stack: 25, drop: 9, spring: 14, lugs: 2.6, tread: 0, left: 0, gap: 0.3,
   },
 });
@@ -57,7 +58,7 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTML
 }
 
 let design = readDesign(stored(STORE)) ?? starter();
-const visible: Record<Part, boolean> = { upper: true, midsole: true, outsole: true, last: false };
+const visible: Record<Part, boolean> = { upper: true, midsole: true, outsole: true, last: false, tongue: true, laces: true };
 const status = $("#status");
 const viewer = new Viewer($("#view"));
 
@@ -109,14 +110,17 @@ function rebuild(fine: boolean) {
     let open = 0;
     let triangles = 0;
     let built = 0;
+    let opening = 0;
     for (const part of PARTS) {
       if (!visible[part]) continue;
       built++;
       const mesh = build(design.settings, part, fine);
       open += mesh.openEdges;
+      opening = mesh.opening;
       triangles += mesh.indices.length / 3;
       viewer.show(part, mesh);
     }
+    if (built) $("#opening").textContent = `Opening ${Math.round(opening / 10)} cm around, laces out`;
     if (!fine) return;
     const time = Math.round(performance.now() - start);
     status.dataset.ok = String(open === 0);
@@ -132,19 +136,40 @@ function rebuild(fine: boolean) {
   }
 }
 
-function download(parts: Part[], name: string) {
+const isFine = () => $<HTMLSelectElement>("#quality").value === "high";
+
+/** Single parts are made flat so they sit on the printer. They bend into shape when glued. */
+const flat = (part: Part) => layFlat(part, build({ ...design.settings, spring: 0, drop: part === "midsole" ? design.settings.drop : 0 }, part, isFine()));
+
+function exportStl(parts: Part[], name: string) {
   // One-piece prints need the parts to overlap slightly so the slicer joins them.
-  const gap = parts.length > 1 ? -0.4 : design.settings.gap;
-  const fine = $<HTMLSelectElement>("#quality").value === "high";
-  const file = toStl(parts.map((part) => build({ ...design.settings, gap }, part, fine)));
+  const joined = { ...design.settings, gap: -0.4 };
+  const meshes = parts.length > 1 ? parts.map((part) => build(joined, part, isFine())) : name === "last" ? [build(design.settings, "last", isFine())] : parts.map(flat);
+  $("#saved").textContent = download(toStl(meshes), name, "stl");
+}
+
+async function exportColor() {
+  $("#printed").textContent = "Coloring the parts...";
+  await new Promise((done) => setTimeout(done, 30));
+  const pieces = (["upper", "tongue", "midsole", "outsole"] as const).map((part) => ({ part, mesh: flat(part) }));
+  const { file, palette } = await to3mf(pieces, COLORWAYS[design.color], Number($<HTMLSelectElement>("#filaments").value));
+  const saved = download(file, "color", "3mf");
+  $("#printed").replaceChildren(`${saved}. Load these filaments in order:`, make("br"), ...palette.map((color, i) => {
+    const chip = make("span", { className: "chip", textContent: String(i + 1), title: color });
+    chip.style.setProperty("--color", color);
+    return chip;
+  }), make("br"), `Biggest part needs a bed about ${bedSize(pieces.map(({ mesh }) => mesh))} mm square.`);
+}
+
+function download(file: Blob, name: string, type: string): string {
   const side = design.settings.left ? "left" : "right";
   const link = make("a", {
     href: URL.createObjectURL(file),
-    download: `sneaker-${name}-${design.system.replace(" ", "-")}-${design.size}-${side}.stl`.toLowerCase(),
+    download: `sneaker-${name}-${design.system.replace(" ", "-")}-${design.size}-${side}.${type}`.toLowerCase(),
   });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
-  $("#saved").textContent = `Saved ${link.download} (${(file.size / 1e6).toFixed(1)} MB)`;
+  return `Saved ${link.download} (${(file.size / 1e6).toFixed(1)} MB)`;
 }
 
 // Controls ---------------------------------------------------------------------------------------
@@ -263,7 +288,7 @@ toggle("#foot", (on) => {
   update();
 });
 
-for (const part of ["upper", "midsole", "outsole"] as const) {
+for (const part of ["laces", "tongue", "upper", "midsole", "outsole"] as const) {
   const name = part[0].toUpperCase() + part.slice(1);
   const button = make("button", { type: "button", id: `show-${part}`, title: `Show ${part}` });
   button.setAttribute("aria-label", `Show ${part}`);
@@ -373,8 +398,9 @@ $("#save").addEventListener("submit", (event) => {
 
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-export]")) {
   const name = button.dataset.export!;
-  button.addEventListener("click", () => download(name === "shoe" ? ["upper", "midsole", "outsole"] : [name as Part], name));
+  button.addEventListener("click", () => exportStl(name === "shoe" ? ["upper", "tongue", "midsole", "outsole"] : [name as Part], name));
 }
+$("#color-print").addEventListener("click", exportColor);
 $("#reset").addEventListener("click", () => {
   design = starter();
   refresh.forEach((run) => run());
