@@ -26,7 +26,7 @@
     </svg>
     <main>
       <header class="brand">
-        <h1>Parametric <small>Sneaker Engine v3.0</small></h1>
+        <h1>Parametric <small>Sneaker Engine v4.0</small></h1>
       </header>
 
       <aside class="controls" aria-label="Design controls">
@@ -49,6 +49,7 @@
             <svg><use href="#i-check" /></svg><strong></strong>
             <p></p>
             <code></code>
+            <p id="opening"></p>
           </div>
         </div>
         <div role="tabpanel" id="panel-upper" aria-labelledby="tab-upper"><div id="upper"></div></div>
@@ -88,14 +89,22 @@
           <h2>Visibility</h2>
           <div id="parts"></div>
           <hr />
+          <h2>Color print (3MF)</h2>
+          <button type="button" class="wide" id="color-print">All parts, colored <svg><use href="#i-down" /></svg></button>
+          <label class="field">Filaments
+            <select id="filaments"><option value="4">Up to 4 colors</option><option value="8">Every color</option></select>
+          </label>
+          <p id="printed" role="status"></p>
+          <hr />
           <h2>Export STL</h2>
           <button type="button" class="wide" data-export="shoe">Full shoe <svg><use href="#i-down" /></svg></button>
           <div class="pair">
             <button type="button" data-export="upper">Upper</button>
             <button type="button" data-export="midsole">Midsole</button>
             <button type="button" data-export="outsole">Outsole</button>
-            <button type="button" data-export="last">Last only</button>
+            <button type="button" data-export="tongue">Tongue</button>
           </div>
+          <button type="button" class="wide" data-export="last">Last only (foot form) <svg><use href="#i-down" /></svg></button>
           <p id="saved" role="status"></p>
           <hr />
           <h2>My designs</h2>

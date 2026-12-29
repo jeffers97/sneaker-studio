@@ -31,25 +31,30 @@ priv fn setting(p: [f32], i: u64, lo: f64, hi: f64) -> f64 {
     if x.is_nan() { lo } else { std.f64.clamp(x, lo, hi) }
 }
 
-/// Build one part and pack it as: vertex count, index count, open edges, then 9 floats per vertex
-/// (position, normal, paint) and the triangle indices. Returns the number of 32-bit words needed;
-/// nothing is written if `out` is too small, so the page can ask for the size first.
+/// Build one part and pack it as: vertex count, index count, open edges, distance around the foot
+/// opening in millimeters (a float), then 9 floats per vertex (position, normal, paint) and the
+/// triangle indices. Returns the number of 32-bit words needed; nothing is written if `out` is too
+/// small, so the page can ask for the size first.
 @export("sneaker_build")
 pub fn build_part(settings: [f32], part: u32, fine: u32, mut out: [u32]) -> u32 {
     let kind: Part = match part {
         0 => .Upper,
         1 => .Midsole,
         2 => .Outsole,
-        _ => .Last,
+        3 => .Last,
+        4 => .Tongue,
+        _ => .Laces,
     }
-    let mesh = read_shoe(settings).build(kind, if fine == 1 { FINE } else { DRAFT })
-    let need = 3 + mesh.points.len() * 9 + mesh.faces.len()
+    let shoe = read_shoe(settings)
+    let mesh = shoe.build(kind, if fine == 1 { FINE } else { DRAFT })
+    let need = 4 + mesh.points.len() * 9 + mesh.faces.len()
     if out.len() < need { return need.to_u32() }
 
     out[0] = mesh.points.len().to_u32()
     out[1] = mesh.faces.len().to_u32()
     out[2] = open_edges(mesh.faces).to_u32()
-    let at: u64 = 3
+    out[3] = shoe.with_room().opening().to_f32().to_bits()
+    let at: u64 = 4
     let normals = mesh.normals()
     for i in 0..mesh.points.len() {
         let p = mesh.points[i]

@@ -11,7 +11,7 @@ namespace sneaker
 pub struct Paint {
     pub overlay: f64 = 0.0
     pub accent: f64 = 0.0
-    /// Laces when positive, lining when negative.
+    /// Laces and eyelet rings when positive, lining when negative.
     pub detail: f64 = 0.0
 }
 
@@ -35,26 +35,30 @@ pub fn Mesh.push(mut m: Mesh, p: Vec3, paint: Paint) {
 }
 
 /// Call after pushing a full ring of points. Joins it to the previous ring.
-pub fn Mesh.end_ring(mut m: Mesh) {
+pub fn Mesh.end_ring(mut m: Mesh) { m.end_ring_with([]) }
+
+/// Like `end_ring`, but leaves out the faces marked in `cut`. The caller must close the hole.
+pub fn Mesh.end_ring_with(mut m: Mesh, cut: [bool]) {
     let n = m.half * 2
     m.rings += 1
     assert m.points.len() == m.rings * n
     if m.rings > 1 {
         let low = (m.rings - 2) * n
         for j in 0..n {
+            if j < cut.len() && cut[j] { continue }
             let k = (j + 1) % n
             m.quad(low + j, low + k, low + n + k, low + n + j)
         }
     }
 }
 
-priv fn Mesh.triangle(mut m: Mesh, a: u64, b: u64, c: u64) {
+pub fn Mesh.triangle(mut m: Mesh, a: u64, b: u64, c: u64) {
     m.faces.push(a.to_u32())
     m.faces.push(b.to_u32())
     m.faces.push(c.to_u32())
 }
 
-priv fn Mesh.quad(mut m: Mesh, a: u64, b: u64, c: u64, d: u64) {
+pub fn Mesh.quad(mut m: Mesh, a: u64, b: u64, c: u64, d: u64) {
     m.triangle(a, b, c)
     m.triangle(a, c, d)
 }

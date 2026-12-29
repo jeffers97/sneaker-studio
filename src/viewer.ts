@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { STITCH } from "./print";
 import { PARTS, STRIDE, type Mesh, type Part } from "./engine";
 
 export type Colorway = Record<
-  "main" | "overlay" | "accent" | "laces" | "lining" | "midsole" | "outsole" | "last",
+  "main" | "overlay" | "accent" | "laces" | "lining" | "midsole" | "outsole" | "last" | "tongue",
   string
 >;
 
@@ -13,8 +14,8 @@ function paintedMaterial(part: Part) {
   const colors = Object.fromEntries(
     ["overlay", "accent", "laces", "lining"].map((name) => [`${name}Color`, { value: new THREE.Color() }]),
   );
-  const material = new THREE.MeshStandardMaterial({ roughness: { upper: 0.78, midsole: 0.62, outsole: 0.7, last: 0.5 }[part] });
-  Object.assign(material, { defines: { STANDARD: "", [part.toUpperCase()]: "" } });
+  const material = new THREE.MeshStandardMaterial({ roughness: { upper: 0.78, midsole: 0.62, outsole: 0.7, last: 0.5, tongue: 0.8, laces: 0.85 }[part] });
+  Object.assign(material, { defines: { STANDARD: "", [part === "tongue" ? "UPPER" : part.toUpperCase()]: "" } });
   material.userData.colors = colors;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, colors);
@@ -38,8 +39,8 @@ function paintedMaterial(part: Part) {
           return sin(at.x + at.y) * sin(at.x - at.y) * (1.0 - smoothstep(0.45, 1.0, blur));
         }
         float stitch(float amount) {
-          float line = smoothstep(0.80, 0.88, amount) * (1.0 - smoothstep(0.985, 0.999, amount));
-          return line * smoothstep(-0.2, 0.2, sin((vSpot.x + vSpot.z) * 2.1));
+          float line = smoothstep(0.68, 0.72, amount) * (1.0 - smoothstep(0.84, 0.88, amount));
+          return line * smoothstep(-0.2, 0.2, sin((vSpot.x + vSpot.z) * ${STITCH.toFixed(2)}));
         }
         float speckle() {
           vec3 cell = floor(vSpot * 1.1);
@@ -54,7 +55,7 @@ function paintedMaterial(part: Part) {
         diffuseColor.rgb = mix(diffuseColor.rgb, lacesColor, cover(vPaint.z));
         diffuseColor.rgb = mix(diffuseColor.rgb, liningColor, cover(-vPaint.z));
         #ifdef UPPER
-          float seam = max(stitch(vPaint.x), stitch(vPaint.y)) * (1.0 - cover(abs(vPaint.z)));
+          float seam = max(stitch(vPaint.x), stitch(vPaint.y)) * step(abs(vPaint.z), 0.04);
           diffuseColor.rgb = mix(diffuseColor.rgb, mix(lacesColor, diffuseColor.rgb, 0.25), seam);
         #endif
         #ifdef MIDSOLE
@@ -154,7 +155,7 @@ export class Viewer {
   /** Step back on narrow screens so the whole shoe stays in view. */
   private fit() {
     const offset = this.camera.position.clone().sub(this.controls.target);
-    offset.setLength((this.exploded ? 840 : 640) * Math.max(1, 1.12 / this.camera.aspect));
+    offset.setLength((this.exploded ? 960 : 640) * Math.max(1, 1.12 / this.camera.aspect));
     this.camera.position.copy(this.controls.target).add(offset);
   }
 
@@ -200,10 +201,9 @@ export class Viewer {
   /** Pull the parts apart to show how they fit together. */
   explode(on: boolean) {
     this.exploded = on;
-    this.parts.get("upper")!.position.z = on ? 70 : 0;
-    this.parts.get("last")!.position.z = on ? 70 : 0;
-    this.parts.get("outsole")!.position.z = on ? -45 : 0;
-    this.shoe.position.y = on ? 45 : 0;
+    const lift = { upper: 60, last: 60, tongue: 95, laces: 135, midsole: 0, outsole: -45 };
+    for (const [part, mesh] of this.parts) mesh.position.z = on ? lift[part] : 0;
+    this.shoe.position.y = on ? 20 : 0;
     this.fit();
     this.controls.update();
     this.draw();

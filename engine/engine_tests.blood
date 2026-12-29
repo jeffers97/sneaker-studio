@@ -1,6 +1,6 @@
 namespace sneaker
 
-priv const PARTS: [Part; 4] = [.Upper, .Midsole, .Outsole, .Last]
+priv const PARTS: [Part; 6] = [.Upper, .Midsole, .Outsole, .Last, .Tongue, .Laces]
 
 test "every part is closed for every tread and side" {
     for part in PARTS {
@@ -68,7 +68,14 @@ priv fn is_solid(m: Mesh, p: Vec3) -> bool {
     above % 2 == 1
 }
 
-test "the foot never touches the upper" {
+test "the opening is big enough for a foot to go in" {
+    // Heel-to-ankle girth is about 1.25 times foot length on average. 1.45 covers almost everyone.
+    for shoe in [Shoe {}, Shoe { length: 221.0, ball_width: 85.0, instep: 55.0, heel_width: 58.0 }, Shoe { collar: 50.0, instep: 48.0 }] {
+        assert shoe.with_room().opening() > shoe.length * 1.45
+    }
+}
+
+test "the foot never touches the upper or tongue" {
     let rough = Detail { half: 60, rows: 40, columns: 16 }
     let shoes = [
         Shoe { length: 221.0, ball_width: 85.0, instep: 55.0, heel_width: 58.0 },
@@ -78,10 +85,12 @@ test "the foot never touches the upper" {
     ]
     for shoe in shoes {
         let upper = shoe.build(.Upper, rough)
+        let tongue = shoe.build(.Tongue, rough)
         let foot = shoe.build(.Last, rough)
         let i: u64 = 0
         while i < foot.points.len() {
             assert !is_solid(upper, foot.points[i])
+            assert !is_solid(tongue, foot.points[i])
             i += 7
         }
     }

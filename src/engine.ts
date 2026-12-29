@@ -1,7 +1,7 @@
 /** Talks to the geometry engine, which is written in Blood and compiled to WebAssembly. */
 import engineUrl from "./engine.wasm?url&inline";
 
-export const PARTS = ["upper", "midsole", "outsole", "last"] as const;
+export const PARTS = ["upper", "midsole", "outsole", "last", "tongue", "laces"] as const;
 export type Part = (typeof PARTS)[number];
 
 /** The order matters: it matches `read_shoe` in engine/api.blood. */
@@ -31,6 +31,8 @@ export type Mesh = {
   indices: Uint32Array;
   /** 0 means the part is closed and printable. */
   openEdges: number;
+  /** Millimeters around the opening the foot goes through, with the laces out. */
+  opening: number;
 };
 
 type Exports = {
@@ -73,10 +75,12 @@ export function build(settings: Settings, part: Part, fine: boolean): Mesh {
       run(output, size);
       const data = new Uint32Array(engine.memory.buffer, output, size).slice();
       const [vertexCount, indexCount, openEdges] = data;
+      const start = 4 + vertexCount * STRIDE;
       return {
-        vertices: new Float32Array(data.buffer, 12, vertexCount * STRIDE),
-        indices: data.subarray(3 + vertexCount * STRIDE, 3 + vertexCount * STRIDE + indexCount),
+        vertices: new Float32Array(data.buffer, 16, vertexCount * STRIDE),
+        indices: data.subarray(start, start + indexCount),
         openEdges,
+        opening: new Float32Array(data.buffer, 12, 1)[0],
       };
     } finally {
       engine.blood_free(output, size * 4);
