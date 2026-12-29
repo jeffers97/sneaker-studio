@@ -5,7 +5,7 @@
 namespace sneaker
 
 @derive(Copy, Eq)
-pub enum Part { Upper, Midsole, Outsole, Last }
+pub enum Part { Upper, Midsole, Outsole, Last, Tongue, Laces }
 
 @derive(Copy, Eq)
 pub enum Tread { Chevron, Blocks, Dots }
@@ -18,7 +18,7 @@ pub struct Shoe {
     pub instep: f64 = 66.0
     pub heel_width: f64 = 69.0
     // Style.
-    pub wall: f64 = 2.4
+    pub wall: f64 = 1.6
     pub toe_box: f64 = 38.0
     pub collar: f64 = 70.0
     pub heel_flare: f64 = 3.0
@@ -114,7 +114,7 @@ priv fn Shoe.settle(s: Shoe, p: Vec3) -> Vec3 {
     let t = p.x / s.length + 0.5
     let toe = std.f64.max((t - 0.62) / 0.42, 0.0)
     let heel = std.f64.max((0.12 - t) / 0.16, 0.0)
-    let lift = s.toe_spring * toe * toe + (2.0 + s.toe_spring * 0.12) * heel * heel
+    let lift = s.toe_spring * toe * toe + s.toe_spring * 0.26 * heel * heel
     Vec3.new(p.x, p.y, p.z + lift + OUTSOLE + s.lug_depth)
 }
 
@@ -160,38 +160,251 @@ priv fn Shoe.outward(s: Shoe, angle: f64, v: f64) -> Vec3 {
     around.cross(up).unit()
 }
 
+/// Height on the upper where the throat starts. Above it, the front is open for the tongue.
+const THROAT: f64 = 0.50
+
+/// Column where the throat's edge sits before it is shaped, as an angle.
+const THROAT_COLUMN: f64 = 0.42
+
+const LACE_ROWS: u64 = 5
+
+const LACE_HOLE: f64 = 2.6
+
+const VENT: f64 = 1.7
+
+/// Angle of the throat's edge at height `v`: rounded at the bottom, widening towards the collar.
+pub fn throat_edge(v: f64) -> f64 {
+    let t = std.f64.clamp((v - THROAT) / (1.0 - THROAT), 0.0, 1.0)
+    0.16 + 0.15 * rounded(t / 0.16) + 0.30 * t
+}
+
+/// A place on the upper: `a` is the angle from the toe (negative on the other side), `v` the height.
+@derive(Copy)
+pub struct Spot { pub a: f64, pub v: f64 }
+
+@derive(Copy)
+struct Hole { column: i64, row: u64, across: u64, tall: u64, spot: Spot, radius: f64, scale: Scale, ring: bool }
+
+/// Millimeters travelled near a spot: `wide` per unit of angle, and per unit of height `high`
+/// across that direction and `skew` along it.
+@derive(Copy)
+struct Scale { wide: f64, high: f64, skew: f64 }
+
+priv fn Shoe.scale_at(s: Shoe, at: Spot) -> Scale {
+    let e = 0.01
+    let around = s.cavity(at.a + e, at.v).sub(s.cavity(at.a - e, at.v)).scale(0.5 / e)
+    let up = s.cavity(at.a, at.v + e).sub(s.cavity(at.a, at.v - e)).scale(0.5 / e)
+    let along = around.unit()
+    let skew = up.x * along.x + up.y * along.y + up.z * along.z
+    let total = up.length()
+    Scale { wide: around.length(), high: (total * total - skew * skew).sqrt(), skew }
+}
+
+/// The spot `x` millimeters around and `y` up from the middle of a hole.
+priv fn Hole.offset(h: Hole, x: f64, y: f64) -> Spot {
+    let up = y / h.scale.high
+    Spot { a: h.spot.a + (x - up * h.scale.skew) / h.scale.wide, v: h.spot.v + up }
+}
+
+/// Millimeters from the middle of a hole.
+priv fn Hole.distance(h: Hole, at: Spot) -> f64 {
+    let up = at.v - h.spot.v
+    let x = (at.a - h.spot.a) * h.scale.wide + up * h.scale.skew
+    let y = up * h.scale.high
+    (x * x + y * y).sqrt()
+}
+
+/// The layout of the upper's grid. The inside and outside share it, so openings line up exactly.
+struct Weave { n: u64, rows: u64, spots: Vec<Spot>, cut: Vec<bool>, holes: Vec<Hole>, edge: u64, sill: u64 }
+
+/// Grid position before holes are shaped. Columns bend so one of them follows the throat's edge.
+priv fn natural(d: Detail, column: f64, row: f64) -> Spot {
+    let u = PI * column.abs() / d.half.to_f64()
+    let v = row / d.rows.to_f64()
+    let edge_at = PI * throat_column(d).to_f64() / d.half.to_f64()
+    let shift = (throat_edge(v) - edge_at) * smooth(THROAT - 0.24, THROAT, v)
+    let a = if u < edge_at { u * (edge_at + shift) / edge_at } else { u + shift * (1.0 - smooth(edge_at, 1.7, u)) }
+    Spot { a: if column < 0.0 { -a } else { a }, v }
+}
+
+priv fn throat_column(d: Detail) -> u64 { (THROAT_COLUMN * d.half.to_f64() / PI).round().to_u64() }
+
+/// Place one round hole on both sides of the shoe, snapped to the grid.
+priv fn Shoe.add_hole(s: Shoe, d: Detail, mut w: Weave, column: f64, row: f64, radius: f64, ring: bool) {
+    let c = column.round()
+    let r = row.round()
+    let spot = natural(d, c, r)
+    let scale = s.scale_at(spot)
+    let cell = natural(d, c + 1.0, r).a - natural(d, c - 1.0, r).a
+    let across = std.f64.max((radius / (scale.wide * cell * 0.5)).round(), 1.0)
+    let tall = std.f64.max((radius * d.rows.to_f64() / scale.high).round(), 1.0)
+    for side in [1.0f64, -1.0] {
+        let hole = Hole {
+            column: (c * side).to_i64()
+            row: r.to_u64()
+            across: across.to_u64()
+            tall: tall.to_u64()
+            spot: Spot { a: spot.a * side, v: spot.v }
+            radius
+            scale: Scale { wide: scale.wide, high: scale.high, skew: scale.skew * side }
+            ring
+        }
+        w.holes.push(hole)
+    }
+}
+
+pub fn Shoe.weave(s: Shoe, d: Detail) -> Weave {
+    let n = d.half * 2
+    let w = Weave { n, rows: d.rows, spots: [], cut: [], holes: [], edge: throat_column(d), sill: 0 }
+    w.sill = (THROAT * d.rows.to_f64()).round().to_u64()
+    let rows = d.rows.to_f64()
+
+    for i in 0..LACE_ROWS {
+        let v = lace_height(i)
+        // Far enough from the edge to hold a pulled lace.
+        let edge = w.edge.to_f64()
+        let cell = natural(d, edge + 4.0, v * rows).a - natural(d, edge + 3.0, v * rows).a
+        let scale = s.scale_at(natural(d, edge + 4.0, v * rows))
+        s.add_hole(d, mut w, edge + 7.5 / (scale.wide * cell), v * rows, LACE_HOLE, true)
+    }
+    // Air holes beside the toes, and between the stripe and the heel.
+    for r in 0..3u64 {
+        for c in 0..4u64 {
+            let a = 0.66 + 0.105 * c.to_f64() + (if r == 1 { 0.05 } else { 0.0 })
+            s.add_hole(d, mut w, a * d.half.to_f64() / PI, (0.325 + 0.058 * r.to_f64()) * rows, VENT, false)
+        }
+    }
+    for r in 0..4u64 {
+        for c in 0..2u64 {
+            let v = 0.36 + 0.075 * r.to_f64()
+            let a = 1.95 + 0.42 * v + 0.12 * c.to_f64()
+            s.add_hole(d, mut w, a * d.half.to_f64() / PI, v * rows, VENT, false)
+        }
+    }
+
+    for r in 0..=d.rows {
+        for j in 0..n {
+            let column = if j > d.half { j.to_i64() - n.to_i64() } else { j.to_i64() }
+            w.spots.push(shaped(d, w.holes, column, r))
+        }
+    }
+    w.relax()
+    for r in 0..d.rows {
+        for j in 0..n {
+            let open = r >= w.sill && (j < w.edge || j >= n - w.edge)
+            w.cut.push(open || in_hole(w.holes, j, r, n, d.half))
+        }
+    }
+    w
+}
+
+/// Even out the grid around each hole, so no face is squeezed flat or turned over.
+priv fn Weave.relax(mut w: Weave) {
+    for _ in 0..12 {
+        for hole in w.holes {
+            let across = hole.across.to_i64()
+            let tall = hole.tall.to_i64()
+            let far_across = across * 2 + 1
+            let far_tall = tall * 2
+            for y in -far_tall..=far_tall {
+                for x in -far_across..=far_across {
+                    if x.abs() <= across && y.abs() <= tall { continue }
+                    let column = hole.column + x
+                    // The throat's edge stays where it is.
+                    if column.abs() <= w.edge.to_i64() || w.rims(column, hole.row.to_i64() + y) { continue }
+                    let row = (hole.row.to_i64() + y).to_u64()
+                    let near = [w.place(column - 1, row), w.place(column + 1, row), w.place(column, row - 1), w.place(column, row + 1)]
+                    let a: f64 = 0.0
+                    let v: f64 = 0.0
+                    for i in near {
+                        a += w.spots[i].a * 0.25
+                        v += w.spots[i].v * 0.25
+                    }
+                    w.spots[w.place(column, row)] = Spot { a, v }
+                }
+            }
+        }
+    }
+}
+
+priv fn Weave.place(w: Weave, column: i64, row: u64) -> u64 {
+    row * w.n + (if column < 0 { column + w.n.to_i64() } else { column }).to_u64()
+}
+
+/// True on the edge of any hole, and outside the rows that may move.
+priv fn Weave.rims(w: Weave, column: i64, row: i64) -> bool {
+    if row < 1 || row >= w.rows.to_i64() { return true }
+    for hole in w.holes {
+        if (column - hole.column).abs() <= hole.across.to_i64() && (row - hole.row.to_i64()).abs() <= hole.tall.to_i64() { return true }
+    }
+    false
+}
+
+pub fn lace_height(i: u64) -> f64 { 0.575 + 0.085 * i.to_f64() }
+
+/// Move grid points around a hole so the square of faces removed there becomes a circle.
+priv fn shaped(d: Detail, holes: [Hole], column: i64, row: u64) -> Spot {
+    let here = natural(d, column.to_f64(), row.to_f64())
+    for hole in holes {
+        let x = (column - hole.column).to_f64() / hole.across.to_f64()
+        let y = (row.to_f64() - hole.row.to_f64()) / hole.tall.to_f64()
+        let square = std.f64.max(x.abs(), y.abs())
+        if square > 0.0 && square < 1.5 {
+            let size = hole.radius * square / (x * x + y * y).sqrt()
+            let k = smooth(1.0, 1.5, square)
+            let round = hole.offset(x * size, y * size)
+            return Spot { a: mix(round.a, here.a, k), v: mix(round.v, here.v, k) }
+        }
+    }
+    here
+}
+
+priv fn in_hole(holes: [Hole], j: u64, row: u64, n: u64, half: u64) -> bool {
+    let column = if j >= half { j.to_i64() - n.to_i64() } else { j.to_i64() }
+    for hole in holes {
+        let x = column - hole.column
+        let y = row.to_i64() - hole.row.to_i64()
+        let across = hole.across.to_i64()
+        let tall = hole.tall.to_i64()
+        if x >= -across && x < across && y >= -tall && y < tall { return true }
+    }
+    false
+}
+
 @derive(Copy)
 struct Trim { raise: f64, paint: Paint }
 
-/// Panels, laces and padding: how far the outside is raised, and what it is made of.
-priv fn Shoe.trim(s: Shoe, angle: f64, v: f64) -> Trim {
-    let a = if angle > PI { 2.0 * PI - angle } else { angle }
-    let start = smooth(0.09, 0.13, v)
-    let edge = 0.012
+/// Panels and padding: how far the outside is raised, and what it is made of.
+priv fn Shoe.trim(s: Shoe, spot: Spot, holes: [Hole]) -> Trim {
+    let a = std.f64.min(spot.a.abs(), PI)
+    let v = spot.v
+    // Signed distance inside each panel, in units of about 3 mm along the height (h) or around (w).
+    let h = 0.027
+    let w = 0.06
+    let open = std.f64.clamp((v - THROAT) / (1.0 - THROAT), 0.0, 1.0)
+    let guard = (0.19 + 0.05 * (a * 3.0).cos() * (1.0 - smooth(0.9, 1.6, a)) - v) / h
+    let toe_cap = std.f64.min((0.40 - 0.30 * a * a - v) / h, (0.90 - a) / w)
+    let counter = std.f64.min((a - 2.38 - 0.55 * v * v) / w, (0.755 - v) / h)
+    let stay = std.f64.min((0.61 + 0.30 * open - a) / w, std.f64.min((v - 0.455) / h, (0.965 - v) / h))
+    let saddle = std.f64.min(std.f64.min((a - 1.02 - 0.55 * v) / w, (1.62 + 0.62 * v - a) / w), (0.815 - v) / h)
+    let tab = std.f64.min((a - 2.89) / w, std.f64.min((v - 0.80) / h, (0.97 - v) / h))
 
-    let guard = 1.0 - smooth(-edge, edge, v - (0.19 + 0.05 * (a * 3.0).cos() * (1.0 - smooth(0.9, 1.6, a))))
-    let toe_cap = (1.0 - smooth(-edge, edge, v - (0.40 - 0.30 * a * a))) * (1.0 - smooth(0.85, 0.95, a))
-    let counter = smooth(-0.03, 0.03, a - (2.38 + 0.55 * v * v)) * (1.0 - smooth(0.74, 0.77, v))
-    let saddle = band(1.02 + 0.55 * v, 1.62 + 0.62 * v, 0.03, a) * (1.0 - smooth(0.80, 0.83, v))
-    let stay_lo = 0.34 - 0.06 * v
-    let stay = band(stay_lo, stay_lo + 0.30, 0.025, a) * band(0.50, 0.93, 0.015, v)
-    let tab = smooth(2.86, 2.92, a) * band(0.80, 0.97, 0.012, v)
-
-    let laces: f64 = 0.0
-    for i in 0..6u64 {
-        let at = 0.555 + 0.065 * i.to_f64()
-        let d = (v - at) / 0.017
-        laces = std.f64.max(laces, (1.0 - d * d).max(0.0).sqrt())
+    let ring: f64 = 0.0
+    for hole in holes {
+        if hole.ring { ring = std.f64.max(ring, std.f64.clamp(0.5 + (hole.radius + 1.2 - hole.distance(spot)) * 0.35, 0.0, 1.0)) }
     }
-    laces *= 1.0 - smooth(stay_lo + 0.07, stay_lo + 0.15, a)
 
-    let padding = 2.6 * band(0.80, 0.97, 0.07, v) * smooth(0.75, 1.25, a)
-    let overlay = std.f64.max(std.f64.max(guard, toe_cap), std.f64.max(counter, stay))
-    let accent = std.f64.max(saddle * (1.0 - overlay), tab)
-    let raise = start * (1.1 * overlay + 0.8 * accent) + padding + 2.4 * laces + s.heel_flare * 0.5 * flare(a, v)
+    let padding = 2.0 * band(0.82, 0.97, 0.07, v) * smooth(1.15, 1.75, a)
+    let overlay = blend(std.f64.max(std.f64.max(guard, toe_cap), std.f64.max(counter, stay)))
+    let accent = std.f64.max(std.f64.min(blend(saddle), 1.0 - overlay), blend(tab))
+    let panels = 0.8 * smooth(0.3, 0.7, overlay) + 0.6 * smooth(0.3, 0.7, accent)
+    let raise = smooth(0.09, 0.13, v) * panels + padding + s.heel_flare * 0.5 * flare(a, v)
 
-    Trim { raise, paint: Paint { overlay, accent, detail: laces * 2.0 } }
+    Trim { raise, paint: Paint { overlay, accent, detail: ring } }
 }
+
+/// Turn a signed distance into paint: one half on the panel's edge, one well inside.
+priv fn blend(distance: f64) -> f64 { std.f64.clamp(0.5 + 0.5 * distance, 0.0, 1.0) }
 
 /// Extra support around the outside of the heel.
 priv fn flare(a: f64, v: f64) -> f64 { smooth(1.9, 2.9, a) * band(0.20, 0.50, 0.14, v) }
@@ -204,7 +417,8 @@ priv fn Shoe.seat(s: Shoe, p: Vec3) -> Vec3 {
 
 priv fn Shoe.upper(s: Shoe, d: Detail) -> Mesh {
     let m = Mesh.new(d.half)
-    let n = d.half * 2
+    let w = s.weave(d)
+    let n = w.n
 
     // Underside, then the outside from bottom to top.
     for lift in [0.0f64, 0.5] {
@@ -215,38 +429,182 @@ priv fn Shoe.upper(s: Shoe, d: Detail) -> Mesh {
         m.end_ring()
     }
     for r in 0..=d.rows {
-        let v = r.to_f64() / d.rows.to_f64()
         for j in 0..n {
-            let angle = angle_at(j, n)
-            let trim = s.trim(angle, v)
-            let p = s.cavity(angle, v).add(s.outward(angle, v).scale(s.wall + trim.raise))
+            let spot = w.spots[r * n + j]
+            let trim = s.trim(spot, w.holes)
+            let p = s.cavity(spot.a, spot.v).add(s.outward(spot.a, spot.v).scale(s.wall + trim.raise))
             m.push(s.seat(p), trim.paint)
         }
-        m.end_ring()
+        if r == 0 { m.end_ring() } else { m.end_ring_with(w.cut[(r - 1) * n..r * n]) }
     }
-    // Rounded edge of the collar.
+    // Rounded edge of the collar, open at the throat.
+    let rim = w.cut[(d.rows - 1) * n..d.rows * n]
     for r in 1..RIM_STEPS {
         let turn = PI * r.to_f64() / RIM_STEPS.to_f64()
         for j in 0..n {
-            let angle = angle_at(j, n)
-            let inside = s.cavity(angle, 1.0)
-            let across = s.outward(angle, 1.0).scale((s.wall + s.trim(angle, 1.0).raise) * 0.5)
-            let up = inside.sub(s.cavity(angle, 0.996)).unit().scale(across.length())
+            let spot = w.spots[d.rows * n + j]
+            let inside = s.cavity(spot.a, 1.0)
+            let across = s.outward(spot.a, 1.0).scale((s.wall + s.trim(spot, w.holes).raise) * 0.5)
+            let up = inside.sub(s.cavity(spot.a, 0.996)).unit().scale(across.length())
             let p = inside.add(across).add(across.scale(turn.cos())).add(up.scale(turn.sin()))
             m.push(s.seat(p), LINING)
         }
-        m.end_ring()
+        m.end_ring_with(rim)
     }
     // The inside, from top to bottom.
-    let inner = d.rows / 2
-    for r in 0..=inner {
-        let v = 1.0 - r.to_f64() / inner.to_f64()
-        for j in 0..n { m.push(s.seat(s.cavity(angle_at(j, n), v)), LINING) }
-        m.end_ring()
+    for down in 0..=d.rows {
+        let r = d.rows - down
+        for j in 0..n {
+            let spot = w.spots[r * n + j]
+            m.push(s.seat(s.cavity(spot.a, spot.v)), LINING)
+        }
+        if down == 0 { m.end_ring_with(rim) } else { m.end_ring_with(w.cut[r * n..(r + 1) * n]) }
     }
+    m.wall_openings(w)
     let top = m.rings - 1
     m.cap(0, d.columns / 4, false, Paint { overlay: 1.0 }) { (p: Vec3, _edge: f64) -> Vec3 => p }
     m.cap(top, d.columns / 4, true, LINING) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m
+}
+
+/// Join the outside to the inside around every opening, so the walls have solid edges.
+priv fn Mesh.wall_openings(mut m: Mesh, w: Weave) {
+    let n = w.n
+    let outer = 2 * n
+    let inner = (2 + w.rows + RIM_STEPS) * n
+    for r in 0..w.rows {
+        for j in 0..n {
+            if !w.cut[r * n + j] { continue }
+            let k = (j + 1) % n
+            let a = outer + r * n + j
+            let b = outer + r * n + k
+            let c = b + n
+            let d = a + n
+            let low = inner + (w.rows - r) * n
+            let ia = low + j
+            let ib = low + k
+            let ic = ib - n
+            let id = ia - n
+            if !w.cut[r * n + (j + n - 1) % n] { m.quad(d, a, ia, id) }
+            if !w.cut[r * n + k] { m.quad(b, c, ic, ib) }
+            if r > 0 && !w.cut[(r - 1) * n + j] { m.quad(a, b, ib, ia) }
+            if r + 1 < w.rows && !w.cut[(r + 1) * n + j] { m.quad(c, d, id, ic) }
+        }
+    }
+    // The two ends of the collar's rounded edge.
+    let start = outer + w.rows * n
+    for i in 1..RIM_STEPS {
+        let right = start + w.edge
+        let left = start + n - w.edge
+        m.triangle(right, right + i * n, right + (i + 1) * n)
+        m.triangle(left, left + (i + 1) * n, left + i * n)
+    }
+}
+
+/// Distance around the opening the foot goes through, with the laces out.
+pub fn Shoe.opening(s: Shoe) -> f64 {
+    let steps: u64 = 60
+    let total: f64 = 0.0
+    let last = s.cavity(0.0, THROAT)
+    for i in 0..=steps {
+        let t = i.to_f64() / steps.to_f64()
+        let v = mix(THROAT, 1.0, t)
+        let p = s.cavity(throat_edge(v), v)
+        total += p.sub(last).length()
+        last = p
+    }
+    for i in 1..=steps {
+        let p = s.cavity(mix(throat_edge(1.0), PI, i.to_f64() / steps.to_f64()), 1.0)
+        total += p.sub(last).length()
+        last = p
+    }
+    total * 2.0
+}
+
+// Tongue and laces -------------------------------------------------------------------------------
+
+const TONGUE_LOW: f64 = 0.40
+
+const TONGUE_HIGH: f64 = 1.13
+
+const TONGUE_THICK: f64 = 2.0
+
+/// Point at a depth below the upper's inner surface, also above the collar.
+priv fn Shoe.under(s: Shoe, a: f64, v: f64, depth: f64) -> Vec3 {
+    let at = std.f64.min(v, 1.0)
+    let base = s.cavity(a, at)
+    let along = base.sub(s.cavity(a, at - 0.02)).scale(50.0 * (v - at))
+    base.add(along).sub(s.outward(a, at).scale(depth))
+}
+
+/// The tongue is drawn flat as (-height, angle, thickness), then wrapped under the throat.
+/// Its lower end is glued inside the upper.
+priv fn Shoe.tongue(s: Shoe, d: Detail) -> Mesh {
+    let m = Mesh.new(d.half / 2)
+    let n = m.half * 2
+    let middle = (TONGUE_LOW + TONGUE_HIGH) * 0.5
+    let reach = (TONGUE_HIGH - TONGUE_LOW) * 0.5
+    for step in [Vec3.new(0.985, 0.0, 0.0), Vec3.new(1.0, 0.0, 0.25), Vec3.new(1.0, 0.0, 0.75), Vec3.new(0.985, 0.0, 1.0)] {
+        for j in 0..n {
+            let turn = angle_at(j, n)
+            let v = middle - reach * squared(turn.cos()) * step.x
+            let width = 0.30 + throat_edge(std.f64.min(v, 1.0)) * 0.92
+            m.push(Vec3.new(-v, width * squared(turn.sin()) * step.x, step.z), PLAIN)
+        }
+        m.end_ring()
+    }
+    m.cap(0, d.columns / 2, false, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m.cap(3, d.columns / 2, true, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    for i in 0..m.points.len() {
+        let flat = m.points[i]
+        let v = -flat.x
+        // Tight where it is glued, loose where the foot has to move it.
+        let clear = mix(s.gap * 0.5, 0.5, smooth(0.45, 0.50, v))
+        m.points[i] = s.seat(s.under(flat.y, v, clear + TONGUE_THICK * (1.0 - flat.z)))
+        let label = blend(std.f64.min(0.034 - (v - 1.062).abs(), (0.26 - flat.y.abs()) * 0.4) / 0.025)
+        m.paint[i] = if flat.z < 0.1 { LINING } else { Paint { overlay: 1.0, accent: label } }
+    }
+    m
+}
+
+/// Rounds a circle out towards a square.
+priv fn squared(x: f64) -> f64 { if x < 0.0 { -(-x).pow(0.55) } else { x.pow(0.55) } }
+
+/// Laces for the picture only. Thread real ones through the holes.
+priv fn Shoe.laces(s: Shoe, d: Detail) -> Mesh {
+    let holes = s.weave(d).holes
+    let path: Vec<Vec3> = []
+    let out: Vec<Vec3> = []
+    for i in 0..LACE_ROWS {
+        let hole = holes[i * 2]
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 }
+        for step in 0..=20u64 {
+            let t = 1.0 - step.to_f64() / 10.0
+            let a = hole.spot.a * t * side
+            let t2 = t * t
+            let dive = t2 * t2 * t2 * t2 * t2
+            let high = s.wall + 2.5 - 5.5 * dive * dive
+            path.push(s.seat(s.cavity(a, hole.spot.v).add(s.outward(a, hole.spot.v).scale(high))))
+            out.push(s.outward(a, hole.spot.v))
+        }
+    }
+    let m = Mesh.new(8)
+    for i in 0..path.len() {
+        let before = path[if i == 0 { 0u64 } else { i - 1 }]
+        let after = path[if i + 1 == path.len() { i } else { i + 1 }]
+        let along = after.sub(before).unit()
+        let side = along.cross(out[i]).unit()
+        let up = side.cross(along)
+        for j in 0..16u64 {
+            let turn = angle_at(j, 16)
+            let p = path[i].add(up.scale(1.25 * turn.cos())).add(side.scale(2.3 * turn.sin()))
+            m.push(p, Paint { detail: 1.0 })
+        }
+        m.end_ring()
+    }
+    let top = m.rings - 1
+    m.cap(0, 4, false, Paint { detail: 1.0 }) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m.cap(top, 4, true, Paint { detail: 1.0 }) { (p: Vec3, _edge: f64) -> Vec3 => p }
     m
 }
 
@@ -378,6 +736,8 @@ pub fn Shoe.build(s: Shoe, part: Part, d: Detail) -> Mesh {
         .Midsole => shoe.midsole(d),
         .Outsole => shoe.outsole(d),
         .Last => shoe.last(d),
+        .Tongue => shoe.tongue(d),
+        .Laces => shoe.laces(d),
     }
     if s.left { m.mirror() }
     m
