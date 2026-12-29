@@ -1,0 +1,7 @@
+/// Parametric sneaker geometry, compiled to WebAssembly. No host access.
+Package {
+    name: "sneaker"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["sneaker_*"] }
+}
