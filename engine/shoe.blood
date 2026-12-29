@@ -1,0 +1,384 @@
+/// The sneaker itself: foot shape, upper, midsole and outsole.
+///
+/// `x` runs from heel to toe, `y` from side to side and `z` up. Parts are shaped on a flat base,
+/// then `settle` applies the heel drop and toe spring to all of them together.
+namespace sneaker
+
+@derive(Copy, Eq)
+pub enum Part { Upper, Midsole, Outsole, Last }
+
+@derive(Copy, Eq)
+pub enum Tread { Chevron, Blocks, Dots }
+
+@derive(Copy)
+pub struct Shoe {
+    // Fit: the space inside the shoe.
+    pub length: f64 = 270.0
+    pub ball_width: f64 = 100.0
+    pub instep: f64 = 66.0
+    pub heel_width: f64 = 69.0
+    // Style.
+    pub wall: f64 = 2.4
+    pub toe_box: f64 = 38.0
+    pub collar: f64 = 70.0
+    pub heel_flare: f64 = 3.0
+    pub stack: f64 = 25.0
+    pub drop: f64 = 9.0
+    pub toe_spring: f64 = 14.0
+    pub lug_depth: f64 = 2.6
+    pub tread: Tread = .Chevron
+    pub left: bool = false
+    /// Gap left between parts for gluing. Negative overlaps them for one-piece printing.
+    pub gap: f64 = 0.3
+}
+
+/// Smallest toe box and collar, as a share of instep height, that still clear the foot.
+/// src/main.ts uses the same numbers to limit its sliders.
+pub const MIN_TOE_BOX: f64 = 0.53
+
+pub const MIN_COLLAR: f64 = 0.98
+
+/// Raise the toe box and collar if they would press on the foot.
+pub fn Shoe.with_room(s: Shoe) -> Shoe {
+    Shoe {
+        toe_box: std.f64.max(s.toe_box, s.instep * MIN_TOE_BOX)
+        collar: std.f64.max(s.collar, s.instep * MIN_COLLAR)
+        ..s
+    }
+}
+
+/// Mesh resolution.
+@derive(Copy)
+pub struct Detail { pub half: u64, pub rows: u64, pub columns: u64 }
+
+pub const DRAFT: Detail = Detail { half: 96, rows: 56, columns: 40 }
+
+pub const FINE: Detail = Detail { half: 210, rows: 120, columns: 84 }
+
+const OUTSOLE: f64 = 3.4
+
+const LIP: f64 = 3.6
+
+const RIM_STEPS: u64 = 6
+
+// Plan shape -------------------------------------------------------------------------------------
+
+/// Half the foot's width at `t`, from 0 at the heel to 1 at the toe.
+pub fn Shoe.half_width(s: Shoe, t: f64) -> f64 {
+    let heel = s.heel_width * 0.5
+    let ball = s.ball_width * 0.5
+    let body = curve(
+        [0.0, 0.16, 0.42, 0.70, 0.86, 1.0],
+        [heel * 0.97, heel, mix(heel, ball, 0.38), ball, ball * 0.90, ball * 0.72],
+        t,
+    )
+    body * rounded(t / 0.15) * rounded((1.0 - t) / 0.24)
+}
+
+/// Quarter circle that rises from 0 to 1 and then stays there.
+priv fn rounded(t: f64) -> f64 {
+    let d = 1.0 - std.f64.clamp(t, 0.0, 1.0)
+    (1.0 - d * d).max(0.0).sqrt()
+}
+
+/// How far the foot's centre line curves towards the big toe.
+pub fn Shoe.centre(s: Shoe, t: f64) -> f64 {
+    s.ball_width * (0.075 * smooth(0.40, 1.0, t) - 0.03 * band(0.25, 0.60, 0.20, t))
+}
+
+/// Point on the foot's outline at `angle`: 0 is the toe and pi is the heel.
+priv fn Shoe.foot_edge(s: Shoe, angle: f64) -> Vec3 {
+    let t = (1.0 + angle.cos()) * 0.5
+    let side = if angle.sin() < 0.0 { -1.0 } else { 1.0 }
+    Vec3.new((t - 0.5) * s.length, s.centre(t) + side * s.half_width(t), 0.0)
+}
+
+/// The foot's outline moved outwards by `margin`.
+pub fn Shoe.outline(s: Shoe, angle: f64, margin: f64) -> Vec3 {
+    let e = 0.004
+    let along = s.foot_edge(angle + e).sub(s.foot_edge(angle - e))
+    let out = Vec3.new(along.y, -along.x, 0.0).unit()
+    s.foot_edge(angle).add(out.scale(margin))
+}
+
+// Sole height ------------------------------------------------------------------------------------
+
+/// Height of the foot bed above the bottom of the midsole.
+pub fn Shoe.bed(s: Shoe, x: f64) -> f64 {
+    let t = x / s.length + 0.5
+    s.stack - s.drop * smooth(0.18, 0.78, t)
+}
+
+/// Bend a finished point: lift the toe and heel, and stand the shoe on the ground.
+priv fn Shoe.settle(s: Shoe, p: Vec3) -> Vec3 {
+    let t = p.x / s.length + 0.5
+    let toe = std.f64.max((t - 0.62) / 0.42, 0.0)
+    let heel = std.f64.max((0.12 - t) / 0.16, 0.0)
+    let lift = s.toe_spring * toe * toe + (2.0 + s.toe_spring * 0.12) * heel * heel
+    Vec3.new(p.x, p.y, p.z + lift + OUTSOLE + s.lug_depth)
+}
+
+// Upper ------------------------------------------------------------------------------------------
+
+/// Inner surface of the upper. `v` climbs from the foot bed (0) to the collar (1).
+pub fn Shoe.cavity(s: Shoe, angle: f64, v: f64) -> Vec3 {
+    let c = angle.cos()
+    let front = smooth(-0.25, 0.95, c)
+    let back = std.f64.max(-c, 0.0)
+    let ahead = std.f64.max(c, 0.0)
+    let floor = floor_height(s)
+    let base = s.foot_edge(angle)
+    let side = base.sub(s.outline(angle, -1.0))
+
+    let top = Vec3.new(
+        s.length * (-0.262 + 0.180 * c),
+        s.centre(0.24) + s.heel_width * 0.455 * angle.sin(),
+        mix(s.collar * (0.95 + 0.20 * back * back * back), s.instep * 1.20 + s.collar * 0.16, smooth(0.0, 1.0, ahead)),
+    )
+    let pull = mix(0.10, 0.45, front)
+    let low = base.add(side.scale(mix(4.5, 3.0, front)))
+    let low_z = mix(top.z * 0.42, s.toe_box * 1.02, front)
+    let high_z = mix(top.z * 0.70, s.toe_box * 0.42 + s.instep * 0.46, front)
+    let high_x = mix(top.x, base.x, pull)
+    let high_y = mix(top.y, base.y, mix(pull, 0.62, front))
+    Vec3.new(
+        bezier(base.x, low.x, high_x, top.x, v),
+        bezier(base.y, low.y, high_y, top.y, v),
+        floor + bezier(0.0, low_z, high_z, top.z, v),
+    )
+}
+
+priv fn floor_height(s: Shoe) -> f64 { std.f64.max(s.wall, 1.6) }
+
+/// Direction pointing out of the upper.
+priv fn Shoe.outward(s: Shoe, angle: f64, v: f64) -> Vec3 {
+    let e = 0.003
+    let lo = std.f64.max(v - e, 0.0)
+    let hi = std.f64.min(v + e, 1.0)
+    let around = s.cavity(angle + e, v).sub(s.cavity(angle - e, v))
+    let up = s.cavity(angle, hi).sub(s.cavity(angle, lo))
+    around.cross(up).unit()
+}
+
+@derive(Copy)
+struct Trim { raise: f64, paint: Paint }
+
+/// Panels, laces and padding: how far the outside is raised, and what it is made of.
+priv fn Shoe.trim(s: Shoe, angle: f64, v: f64) -> Trim {
+    let a = if angle > PI { 2.0 * PI - angle } else { angle }
+    let start = smooth(0.09, 0.13, v)
+    let edge = 0.012
+
+    let guard = 1.0 - smooth(-edge, edge, v - (0.19 + 0.05 * (a * 3.0).cos() * (1.0 - smooth(0.9, 1.6, a))))
+    let toe_cap = (1.0 - smooth(-edge, edge, v - (0.40 - 0.30 * a * a))) * (1.0 - smooth(0.85, 0.95, a))
+    let counter = smooth(-0.03, 0.03, a - (2.38 + 0.55 * v * v)) * (1.0 - smooth(0.74, 0.77, v))
+    let saddle = band(1.02 + 0.55 * v, 1.62 + 0.62 * v, 0.03, a) * (1.0 - smooth(0.80, 0.83, v))
+    let stay_lo = 0.34 - 0.06 * v
+    let stay = band(stay_lo, stay_lo + 0.30, 0.025, a) * band(0.50, 0.93, 0.015, v)
+    let tab = smooth(2.86, 2.92, a) * band(0.80, 0.97, 0.012, v)
+
+    let laces: f64 = 0.0
+    for i in 0..6u64 {
+        let at = 0.555 + 0.065 * i.to_f64()
+        let d = (v - at) / 0.017
+        laces = std.f64.max(laces, (1.0 - d * d).max(0.0).sqrt())
+    }
+    laces *= 1.0 - smooth(stay_lo + 0.07, stay_lo + 0.15, a)
+
+    let padding = 2.6 * band(0.80, 0.97, 0.07, v) * smooth(0.75, 1.25, a)
+    let overlay = std.f64.max(std.f64.max(guard, toe_cap), std.f64.max(counter, stay))
+    let accent = std.f64.max(saddle * (1.0 - overlay), tab)
+    let raise = start * (1.1 * overlay + 0.8 * accent) + padding + 2.4 * laces + s.heel_flare * 0.5 * flare(a, v)
+
+    Trim { raise, paint: Paint { overlay, accent, detail: laces * 2.0 } }
+}
+
+/// Extra support around the outside of the heel.
+priv fn flare(a: f64, v: f64) -> f64 { smooth(1.9, 2.9, a) * band(0.20, 0.50, 0.14, v) }
+
+/// Put a point of the upper on the foot bed.
+priv fn Shoe.seat(s: Shoe, p: Vec3) -> Vec3 {
+    let sink = std.f64.max(-s.gap, 0.0)
+    s.settle(Vec3.new(p.x, p.y, p.z + s.bed(p.x) - sink))
+}
+
+priv fn Shoe.upper(s: Shoe, d: Detail) -> Mesh {
+    let m = Mesh.new(d.half)
+    let n = d.half * 2
+
+    // Underside, then the outside from bottom to top.
+    for lift in [0.0f64, 0.5] {
+        for j in 0..n {
+            let p = s.outline(angle_at(j, n), s.wall - 0.4 + lift * 0.8)
+            m.push(s.seat(Vec3.new(p.x, p.y, lift)), Paint { overlay: 1.0 })
+        }
+        m.end_ring()
+    }
+    for r in 0..=d.rows {
+        let v = r.to_f64() / d.rows.to_f64()
+        for j in 0..n {
+            let angle = angle_at(j, n)
+            let trim = s.trim(angle, v)
+            let p = s.cavity(angle, v).add(s.outward(angle, v).scale(s.wall + trim.raise))
+            m.push(s.seat(p), trim.paint)
+        }
+        m.end_ring()
+    }
+    // Rounded edge of the collar.
+    for r in 1..RIM_STEPS {
+        let turn = PI * r.to_f64() / RIM_STEPS.to_f64()
+        for j in 0..n {
+            let angle = angle_at(j, n)
+            let inside = s.cavity(angle, 1.0)
+            let across = s.outward(angle, 1.0).scale((s.wall + s.trim(angle, 1.0).raise) * 0.5)
+            let up = inside.sub(s.cavity(angle, 0.996)).unit().scale(across.length())
+            let p = inside.add(across).add(across.scale(turn.cos())).add(up.scale(turn.sin()))
+            m.push(s.seat(p), LINING)
+        }
+        m.end_ring()
+    }
+    // The inside, from top to bottom.
+    let inner = d.rows / 2
+    for r in 0..=inner {
+        let v = 1.0 - r.to_f64() / inner.to_f64()
+        for j in 0..n { m.push(s.seat(s.cavity(angle_at(j, n), v)), LINING) }
+        m.end_ring()
+    }
+    let top = m.rings - 1
+    m.cap(0, d.columns / 4, false, Paint { overlay: 1.0 }) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m.cap(top, d.columns / 4, true, LINING) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m
+}
+
+priv fn angle_at(j: u64, n: u64) -> f64 { 2.0 * PI * j.to_f64() / n.to_f64() }
+
+// Sole -------------------------------------------------------------------------------------------
+
+/// How far the sole reaches past the foot.
+priv fn Shoe.sole_margin(s: Shoe, angle: f64) -> f64 {
+    let back = std.f64.max(-angle.cos(), 0.0)
+    s.wall + 3.2 + s.heel_flare * 0.8 * back * back
+}
+
+priv fn Shoe.midsole(s: Shoe, d: Detail) -> Mesh {
+    let m = Mesh.new(d.half)
+    let n = d.half * 2
+    let steps = d.rows / 2
+    for r in 0..=steps {
+        let h = r.to_f64() / steps.to_f64()
+        for j in 0..n {
+            let angle = angle_at(j, n)
+            // Rounded bottom edge, a gentle bulge, two grooves and a soft top edge.
+            let round = 1.8 * (1.0 - smooth(0.0, 0.10, h)) + 1.3 * smooth(0.93, 1.0, h)
+            let grooves = 1.0 * band(0.40, 0.44, 0.02, h) + 1.0 * band(0.60, 0.64, 0.02, h)
+            let bulge = 1.6 * (PI * h).sin() + (1.0 - h) * 2.0
+            let p = s.outline(angle, s.sole_margin(angle) + bulge - round - grooves)
+            m.push(s.settle(Vec3.new(p.x, p.y, h * (s.bed(p.x) + LIP))), PLAIN)
+        }
+        m.end_ring()
+    }
+    // The lip wraps the upper, which sits in the recess behind it.
+    let recess = if s.gap < 0.0 { s.wall - 0.7 } else { s.wall + s.gap + 0.45 }
+    for step in [Vec3.new(0.35, 0.0, LIP), Vec3.new(0.0, 0.0, LIP - 0.5), Vec3.new(0.0, 0.0, 0.0)] {
+        for j in 0..n {
+            let p = s.outline(angle_at(j, n), recess + step.x)
+            m.push(s.settle(Vec3.new(p.x, p.y, s.bed(p.x) + step.z)), PLAIN)
+        }
+        m.end_ring()
+    }
+    let top = m.rings - 1
+    m.cap(0, d.columns / 4, false, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m.cap(top, d.columns / 4, true, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m
+}
+
+/// Height of the tread at a point, from 0 in the grooves to 1 on the lugs.
+pub fn Shoe.tread_at(s: Shoe, x: f64, y: f64) -> f64 {
+    match s.tread {
+        .Chevron => {
+            let wave = std.f64.rem_euclid(x + y.abs() * 0.75, 15.0) / 15.0
+            band(0.16, 0.84, 0.07, wave) * smooth(0.9, 2.2, y.abs())
+        },
+        .Blocks => {
+            let row = (x / 14.0).floor()
+            let shift = if std.f64.rem_euclid(row, 2.0) < 1.0 { 0.0 } else { 0.5 }
+            let u = std.f64.rem_euclid(x / 14.0, 1.0)
+            let w = std.f64.rem_euclid(y / 17.0 + shift, 1.0)
+            band(0.14, 0.86, 0.07, u) * band(0.12, 0.88, 0.06, w)
+        },
+        .Dots => {
+            let row = (x / 11.0).floor()
+            let shift = if std.f64.rem_euclid(row, 2.0) < 1.0 { 0.0 } else { 0.5 }
+            let u = std.f64.rem_euclid(x / 11.0, 1.0) - 0.5
+            let w = std.f64.rem_euclid(y / 12.5 + shift, 1.0) - 0.5
+            1.0 - smooth(3.6, 5.0, (u * u * 121.0 + w * w * 156.25).sqrt())
+        },
+    }
+}
+
+priv fn Shoe.outsole(s: Shoe, d: Detail) -> Mesh {
+    let m = Mesh.new(d.half)
+    let n = d.half * 2
+    let raise = std.f64.max(-s.gap, 0.0)
+    for step in [Vec3.new(-1.2, 0.0, -OUTSOLE), Vec3.new(0.0, 0.0, -OUTSOLE + 1.2), Vec3.new(0.0, 0.0, -0.4), Vec3.new(-0.4, 0.0, 0.0)] {
+        for j in 0..n {
+            let angle = angle_at(j, n)
+            let p = s.outline(angle, s.sole_margin(angle) + step.x + 0.1)
+            m.push(s.settle(Vec3.new(p.x, p.y, step.z + raise)), PLAIN)
+        }
+        m.end_ring()
+    }
+    m.cap(0, d.columns, false, PLAIN) { (p: Vec3, edge: f64) -> Vec3 =>
+        Vec3.new(p.x, p.y, p.z - s.lug_depth * s.tread_at(p.x, p.y) * smooth(0.02, 0.10, edge))
+    }
+    m.cap(3, d.columns / 4, true, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m
+}
+
+// Last -------------------------------------------------------------------------------------------
+
+/// Height of the top of the foot at `t`, up to the ankle.
+pub fn Shoe.foot_height(s: Shoe, t: f64) -> f64 {
+    s.instep *
+        curve([0.0, 0.14, 0.30, 0.48, 0.60, 0.72, 0.86, 1.0], [0.74, 0.88, 0.98, 1.0, 0.86, 0.64, 0.42, 0.32], t)
+}
+
+/// The foot form the shoe is built around.
+priv fn Shoe.last(s: Shoe, d: Detail) -> Mesh {
+    let m = Mesh.new(d.half)
+    let n = d.half * 2
+    let steps = d.rows / 2
+    for r in 0..=steps {
+        let turn = 1.44 * r.to_f64() / steps.to_f64()
+        for j in 0..n { m.push(s.settle(s.last_point(angle_at(j, n), turn)), PLAIN) }
+        m.end_ring()
+    }
+    let top = m.rings - 1
+    m.cap(0, d.columns / 4, false, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m.cap(top, d.columns / 4, true, PLAIN) { (p: Vec3, _edge: f64) -> Vec3 => p }
+    m
+}
+
+/// Point on the foot: `turn` goes from 0 at the sole to almost pi/2 on top.
+pub fn Shoe.last_point(s: Shoe, angle: f64, turn: f64) -> Vec3 {
+    let edge = s.outline(angle, -0.6)
+    let spine_x = edge.x * 0.80 - s.length * 0.015
+    let spine_y = s.centre(spine_x / s.length + 0.5)
+    let k = turn.cos()
+    let x = mix(spine_x, edge.x, k)
+    let height = s.foot_height(spine_x / s.length + 0.5)
+    Vec3.new(x, mix(spine_y, edge.y, k), s.bed(x) + floor_height(s) + 0.2 + height * turn.sin())
+}
+
+/// Build one part of the shoe as a closed mesh.
+pub fn Shoe.build(s: Shoe, part: Part, d: Detail) -> Mesh {
+    let shoe = s.with_room()
+    let m = match part {
+        .Upper => shoe.upper(d),
+        .Midsole => shoe.midsole(d),
+        .Outsole => shoe.outsole(d),
+        .Last => shoe.last(d),
+    }
+    if s.left { m.mirror() }
+    m
+}
