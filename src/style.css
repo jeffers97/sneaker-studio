@@ -101,14 +101,17 @@ p.field { margin-bottom: 8px; }
 .tools [aria-pressed="true"], .tools [aria-pressed="true"]:hover { background: var(--hot); color: #140a03; }
 .tools i { width: 1px; height: 20px; margin: 0 4px; background: #ffffff2b; }
 
+.chip { display: inline-grid; place-items: center; width: 26px; height: 26px; margin: 6px 6px 6px 0; border: 1px solid #ffffff40; border-radius: 50%; background: var(--color); color: #fff; font: 700 12px/1 var(--mono); text-shadow: 0 0 3px #000, 0 0 3px #000; }
+
 .part { display: flex; align-items: center; justify-content: space-between; font-size: 15px; font-weight: 500; }
 .part button { min-width: 44px; border: 0; background: none; color: var(--soft); }
 .part button[aria-pressed="true"] { background: none; color: var(--hot); }
 .part svg { width: 18px; height: 18px; }
 .wide { width: 100%; justify-content: space-between; margin-bottom: 8px; border-color: #d8d8de; background: var(--ground); }
+.pair + .wide { margin: 8px 0 0; }
 .wide:hover { border-color: var(--hot); color: #ff9d57; }
-#saved { margin: 10px 0 0; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
-#saved:empty { display: none; }
+#saved, #printed { margin: 10px 0 0; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
+#saved:empty, #printed:empty { display: none; }
 #designs { margin: 0 0 12px; padding: 0; list-style: none; }
 #designs:empty::before { content: "Nothing saved yet. Name a design below."; color: var(--soft); font-size: 13px; }
 #designs li { display: flex; gap: 4px; margin-bottom: 6px; }
