@@ -1,5 +1,7 @@
 # Sneaker Studio
 
+**[Try it in your browser](https://jeffers97.github.io/sneaker-studio/)**
+
 Design a sneaker in your size in the browser, then download it for 3D printing. The geometry engine is written in [Blood](https://github.com/anomalyco/blood) and runs as WebAssembly, so there is no server.
 
 ## What it does
