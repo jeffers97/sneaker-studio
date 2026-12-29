@@ -1,0 +1,88 @@
+namespace sneaker
+
+priv const PARTS: [Part; 4] = [.Upper, .Midsole, .Outsole, .Last]
+
+test "every part is closed for every tread and side" {
+    for part in PARTS {
+        for tread in [Tread.Chevron, Tread.Blocks, Tread.Dots] {
+            for left in [false, true] {
+                let mesh = Shoe { tread, left }.build(part, DRAFT)
+                assert open_edges(mesh.faces) == 0
+                assert mesh.volume() > 0.0
+            }
+        }
+    }
+}
+
+test "every part stays closed at the slider limits" {
+    let small = Shoe { length: 221.0, ball_width: 85.0, instep: 55.0, heel_width: 58.0, wall: 1.2, toe_box: 28.0, collar: 50.0, heel_flare: 0.0, stack: 18.0, drop: 0.0, toe_spring: 0.0, lug_depth: 0.0 }
+    let large = Shoe { length: 302.0, ball_width: 110.0, instep: 75.0, heel_width: 78.0, wall: 5.0, toe_box: 46.0, collar: 110.0, heel_flare: 10.0, stack: 50.0, drop: 14.0, toe_spring: 28.0, lug_depth: 6.0 }
+    for part in PARTS {
+        for shoe in [small, large] {
+            let mesh = shoe.build(part, DRAFT)
+            assert open_edges(mesh.faces) == 0
+            assert mesh.volume() > 0.0
+        }
+    }
+}
+
+test "a missing triangle is noticed" {
+    let mesh = Shoe {}.build(.Last, DRAFT)
+    let count = mesh.faces.len()
+    assert open_edges(mesh.faces[0..count - 3]) == 3
+}
+
+test "the foot bed matches the chosen size" {
+    let shoe = Shoe {}
+    let toe = shoe.cavity(0.0, 0.0)
+    let heel = shoe.cavity(PI, 0.0)
+    assert (toe.x - heel.x - shoe.length).abs() < 0.01
+    assert (shoe.half_width(0.70) * 2.0 - shoe.ball_width).abs() < 0.01
+    assert (shoe.half_width(0.16) * 2.0 - shoe.heel_width).abs() < 0.01
+}
+
+test "settings out of range are clamped" {
+    let wild: [f32; 15] = [9999.0f32; 15]
+    let shoe = read_shoe(wild)
+    assert shoe.length == 330.0
+    assert shoe.wall == 5.0
+    assert shoe.tread == .Dots
+}
+
+/// True when `p` is inside the material of a closed mesh, found by counting surfaces above it.
+priv fn is_solid(m: Mesh, p: Vec3) -> bool {
+    let above: u64 = 0
+    let f: u64 = 0
+    while f < m.faces.len() {
+        let a = m.points[m.faces[f].to_u64()].sub(p)
+        let b = m.points[m.faces[f + 1].to_u64()].sub(p)
+        let c = m.points[m.faces[f + 2].to_u64()].sub(p)
+        let ab = a.x * b.y - a.y * b.x
+        let bc = b.x * c.y - b.y * c.x
+        let ca = c.x * a.y - c.y * a.x
+        if (ab > 0.0 && bc > 0.0 && ca > 0.0) || (ab < 0.0 && bc < 0.0 && ca < 0.0) {
+            if (ab * c.z + bc * a.z + ca * b.z) / (ab + bc + ca) > 0.0 { above += 1 }
+        }
+        f += 3
+    }
+    above % 2 == 1
+}
+
+test "the foot never touches the upper" {
+    let rough = Detail { half: 60, rows: 40, columns: 16 }
+    let shoes = [
+        Shoe { length: 221.0, ball_width: 85.0, instep: 55.0, heel_width: 58.0 },
+        Shoe {},
+        Shoe { length: 302.0, ball_width: 110.0, instep: 75.0, heel_width: 78.0 },
+        Shoe { instep: 88.0, toe_box: 28.0, collar: 50.0 },
+    ]
+    for shoe in shoes {
+        let upper = shoe.build(.Upper, rough)
+        let foot = shoe.build(.Last, rough)
+        let i: u64 = 0
+        while i < foot.points.len() {
+            assert !is_solid(upper, foot.points[i])
+            i += 7
+        }
+    }
+}
